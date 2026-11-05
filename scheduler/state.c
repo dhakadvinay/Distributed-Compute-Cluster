@@ -196,3 +196,54 @@ void sched_run_pass(void) {
         }
     }
 }
+void sched_stream_job_log(JobEntry *job, const char *chunk, uint32_t len) {
+    if (len == 0 || chunk == NULL) return;
+
+    /* 1. Append into the job's 64 KB ring buffer */
+    log_ring_append(&job->logs, chunk, len);
+
+    /* 2. Broadcast live chunk to all active 'logs -f' followers */
+    log_ring_broadcast(&job->logs, chunk, len);
+}
+
+void sched_close_log_followers(JobEntry *job) {
+    char footer[128];
+    snprintf(footer, sizeof(footer),
+             "\n--- [Job %d %s] ---", job->job_id, job_state_name(job->state));
+
+    /* Flushes end packet to all followers and resets subscriber list */
+    log_ring_notify_end(&job->logs, footer);
+}
+
+void sched_drop_conn(int idx) {
+    if (!g_conns[idx].active) return;
+
+    int fd = g_conns[idx].fd;
+
+    if (g_conns[idx].kind == CONN_CLIENT) {
+        log_line("Client '%s' disconnected (fd=%d)", g_conns[idx].username, fd);
+        /* Clean up any log ring subscriptions held by this client */
+        for (int j = 0; j < MAX_JOBS; j++) {
+            if (g_jobs[j].in_use) {
+                log_ring_remove_subscriber(&g_jobs[j].logs, fd);
+            }
+        }
+    } else if (g_conns[idx].kind == CONN_WORKER) {
+        int32_t wid = g_conns[idx].worker_id;
+        log_line("Worker %d disconnected.", wid);
+        for (int j = 0; j < MAX_JOBS; j++) {
+            if (g_jobs[j].in_use && g_jobs[j].state == JOB_RUNNING &&
+                g_jobs[j].assigned_worker_id == wid) {
+                g_jobs[j].state = JOB_QUEUED;
+                g_jobs[j].assigned_worker_id = 0;
+                sched_push_user_event(g_jobs[j].owner,
+                                      "[Event] WARNING: Worker %d disconnected; Job %d moved back to QUEUED.",
+                                      wid, g_jobs[j].job_id);
+            }
+        }
+    }
+
+    close(fd);
+    memset(&g_conns[idx], 0, sizeof(PeerConn));
+    sched_run_pass();
+}
