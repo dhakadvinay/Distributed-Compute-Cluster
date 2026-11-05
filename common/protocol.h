@@ -4,77 +4,103 @@
 #include <stdint.h>
 #include "states.h"
 
-#define DEFAULT_DISCOVERY_PORT 9999
-#define QUEUE_CAPACITY         1024
-#define MAX_RETRIES            3
-#define LOG_BUFFER_BYTES       (64 * 1024)
-#define DEFAULT_CACHE_MB       512
-
-#define USERNAME_MAX           32
-#define PATH_MAX_LEN           256
-#define DEPS_MAX_LEN           128
-#define HASH_HEX_LEN           65
-#define DISCOVERY_MAGIC        0x4F534E31
+#define OSN_WIRE_MAGIC    0x4F53 /* "OS" */
+#define MAX_USERNAME_LEN  31
+#define MAX_BINARY_PATH   256
+#define MAX_DEPS_STR      128
+#define LOG_CHUNK_MAX     4096
 
 typedef enum {
-    MSG_DISCOVER_REQ = 1,
-    MSG_DISCOVER_RESP,
+    /* Handshake */
+    MSG_CLIENT_LOGIN      = 1,
+    MSG_LOGIN_ACK         = 2,
 
-    MSG_LOGIN,
-    MSG_LOGIN_ACK,
-    MSG_SUBMIT,
-    MSG_SUBMIT_RESP,
-    MSG_NODES_REQ,
-    MSG_NODES_RESP,
-    MSG_STATUS_REQ,
-    MSG_STATUS_RESP,
-    MSG_LOGS_REQ,
-    MSG_LOGS_DATA,
-    MSG_LOGS_STOP,
-    MSG_CANCEL_REQ,
-    MSG_MIGRATE_REQ,
-    MSG_CRONS_REQ,
-    MSG_CRONS_RESP,
-    MSG_CANCEL_CRON_REQ,
-    MSG_ASYNC_EVENT,
+    /* Client -> Scheduler Commands */
+    MSG_CMD_NODES         = 10,
+    MSG_CMD_SUBMIT        = 11,
+    MSG_CMD_STATUS        = 12,
+    MSG_CMD_LOGS          = 13,
+    MSG_CMD_LOGS_STOP     = 14,
+    MSG_CMD_CANCEL        = 15,
+    MSG_CMD_MIGRATE       = 16,
+    MSG_CMD_CRONS         = 17,
+    MSG_CMD_CANCEL_CRON   = 18,
 
-    MSG_WORKER_REG,
-    MSG_WORKER_REG_ACK,
-    MSG_HEARTBEAT,
-    MSG_DRAIN,
-    MSG_CACHE_SYNC,
-    MSG_CACHE_MISS,
-    MSG_ASSIGN_JOB,
-    MSG_BINARY_DATA,
-    MSG_CHECKPOINT_IN,
-    MSG_KILL_JOB,
-    MSG_JOB_OUTPUT,
-    MSG_CHECKPOINT_OUT,
-    MSG_JOB_DONE
-} MsgType;
+    /* Scheduler -> Client Replies & Pushes */
+    MSG_CMD_RESPONSE      = 30,
+    MSG_ASYNC_EVENT       = 31,
+    MSG_LOG_STREAM_DATA   = 32,
+    MSG_LOG_STREAM_END    = 33,
+
+    /* Worker <-> Scheduler */
+    MSG_WORKER_REGISTER   = 50,
+    MSG_WORKER_REG_ACK    = 51,
+    MSG_WORKER_HEARTBEAT  = 52,
+    MSG_SCHED_RUN_JOB     = 53,
+    MSG_SCHED_KILL_JOB    = 54,
+    MSG_WORKER_LOG_CHUNK  = 55,
+    MSG_WORKER_JOB_DONE   = 56,
+    MSG_WORKER_DRAINING   = 57
+} WireMsgType;
 
 typedef struct __attribute__((packed)) {
-    uint32_t type;
-    uint32_t length;
-} MsgHeader;
+    uint16_t magic;
+    uint16_t type;
+    uint32_t payload_len;
+} WireHeader;
 
 typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint32_t type;
-    uint16_t tcpPort;
-} DiscoveryPacket;
+    char username[MAX_USERNAME_LEN + 1];
+} MsgClientLogin;
 
 typedef struct __attribute__((packed)) {
-    char    binaryPath[PATH_MAX_LEN];
+    char binary[MAX_BINARY_PATH];
     int32_t cores;
-    int32_t ramMb;
-    int32_t timeSec;
-    int32_t priority;
-    int32_t gpus;
-    int32_t groupId;
-    int32_t everySec;
+    int32_t ram_mb;
+    int32_t time_sec;
+    int32_t prio;
+    int32_t gpu;
+    int32_t group_id;
     uint8_t preemptible;
-    char    depsList[DEPS_MAX_LEN];
-} SubmitRequest;
+    int32_t every_sec;
+    char depends_on[MAX_DEPS_STR];
+} MsgSubmitJob;
 
-#endif
+typedef struct __attribute__((packed)) {
+    int32_t id;
+    uint8_t follow;
+} MsgJobIdReq;
+
+typedef struct __attribute__((packed)) {
+    int32_t cores;
+    int32_t ram_mb;
+    int32_t gpu;
+} MsgWorkerRegister;
+
+typedef struct __attribute__((packed)) {
+    int32_t worker_id;
+} MsgWorkerRegAck;
+
+typedef struct __attribute__((packed)) {
+    int32_t job_id;
+    int32_t cores;
+    int32_t ram_mb;
+    int32_t time_sec;
+    int32_t gpu;
+    char binary[MAX_BINARY_PATH];
+} MsgSchedRunJob;
+
+typedef struct __attribute__((packed)) {
+    int32_t job_id;
+    uint32_t data_len;
+} MsgWorkerLogHdr;
+
+typedef struct __attribute__((packed)) {
+    int32_t job_id;
+    int32_t exit_code;
+    int32_t term_signal;
+    uint8_t timed_out;
+    char reason[128];
+} MsgWorkerJobDone;
+
+#endif /* PROTOCOL_H */

@@ -2,30 +2,35 @@
 #define STATES_H
 
 typedef enum {
-    ALGO_FIFO = 0,
-    ALGO_PRIORITY = 1
-} SchedAlgo;
-
-typedef enum {
     WORKER_ALIVE = 0,
-    WORKER_SUSPECTED = 1,
-    WORKER_DEAD = 2,
-    WORKER_DRAINING = 3
+    WORKER_SUSPECTED,
+    WORKER_DEAD,
+    WORKER_DRAINING
 } WorkerState;
 
 typedef enum {
     JOB_WAITING = 0,
-    JOB_QUEUED = 1,
-    JOB_RUNNING = 2,
-    JOB_COMPLETED = 3,
-    JOB_FAILED = 4,
-    JOB_CANCELLED = 5,
-    JOB_LOST = 6,
-    JOB_FAILED_PERMANENT = 7
+    JOB_QUEUED,
+    JOB_RUNNING,
+    JOB_COMPLETED,
+    JOB_FAILED,
+    JOB_CANCELLED,
+    JOB_LOST,
+    JOB_FAILED_PERMANENT
 } JobState;
 
-static inline const char *jobStateName(JobState state) {
-    switch (state) {
+static inline const char *worker_state_name(WorkerState s) {
+    switch (s) {
+        case WORKER_ALIVE:     return "ALIVE";
+        case WORKER_SUSPECTED: return "SUSPECTED";
+        case WORKER_DEAD:      return "DEAD";
+        case WORKER_DRAINING:  return "DRAINING";
+        default:               return "UNKNOWN";
+    }
+}
+
+static inline const char *job_state_name(JobState s) {
+    switch (s) {
         case JOB_WAITING:          return "WAITING";
         case JOB_QUEUED:           return "QUEUED";
         case JOB_RUNNING:          return "RUNNING";
@@ -38,14 +43,4 @@ static inline const char *jobStateName(JobState state) {
     }
 }
 
-static inline const char *workerStateName(WorkerState state) {
-    switch (state) {
-        case WORKER_ALIVE:     return "ALIVE";
-        case WORKER_SUSPECTED: return "SUSPECTED";
-        case WORKER_DEAD:      return "DEAD";
-        case WORKER_DRAINING:  return "DRAINING";
-        default:               return "UNKNOWN";
-    }
-}
-
-#endif
+#endif /* STATES_H */
