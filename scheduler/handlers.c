@@ -2,6 +2,7 @@
 #include "state.h"
 #include "../common/net.h"
 #include "../common/logger.h"
+#include "cron.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -366,10 +367,70 @@ void sched_handle_packet(int idx, uint16_t type, uint32_t len)
         return;
     }
 
+    if (type == MSG_WORKER_DRAINING) {
+        if (discard_payload(c->fd, len) < 0) { sched_drop_conn(idx); return; }
+        if (c->wstate != WORKER_DRAINING) {
+            c->wstate = WORKER_DRAINING;
+            log_line("Worker %d state -> DRAINING", c->worker_id);
+        }
+        return;
+    }
+
     if (discard_payload(c->fd, len) < 0)
     {
         sched_drop_conn(idx);
     }
+    if (type == MSG_CMD_SUBMIT && len == sizeof(MsgSubmitJob)) {
+        MsgSubmitJob sub;
+        if (recv_all(c->fd, &sub, sizeof(sub)) < 0) { sched_drop_conn(idx); return; }
+        
+        if (sub.every_sec > 0) {
+            int32_t tid = sched_cron_add(c->username, &sub);
+            if (tid < 0) {
+                sched_send_text(c->fd, MSG_CMD_RESPONSE, "[Scheduler] Error: Cron template table full.");
+            } else {
+                log_line("Cron %d REGISTERED by %s (%s, every %ds)", 
+                         tid, c->username, sub.binary, sub.every_sec);
+                sched_send_text(c->fd, MSG_CMD_RESPONSE,
+                                "[Client] Cron template registered.\n[Client] Template ID assigned: %d", tid);
+            }
+            return;
+        }
+
+        /* Normal one-off job */
+        JobEntry *job = sched_create_job(c->username, &sub);
+        if (!job) {
+            sched_send_text(c->fd, MSG_CMD_RESPONSE, "[Scheduler] Error: Job table full.");
+            return;
+        }
+        log_line("Job %d SUBMITTED by %s (%s)", job->job_id, c->username, sub.binary);
+        sched_send_text(c->fd, MSG_CMD_RESPONSE,
+                        "[Client] Job submitted.\n[Client] Job ID assigned: %d", job->job_id);
+        sched_run_pass();
+        return;
+    }
+
+    if (type == MSG_CMD_CRONS) {
+        discard_payload(c->fd, len);
+        char out[4096];
+        sched_cron_list(out, sizeof(out));
+        sched_send_text(c->fd, MSG_CMD_RESPONSE, "%s", out);
+        return;
+    }
+
+    if (type == MSG_CMD_CANCEL_CRON && len == sizeof(MsgJobIdReq)) {
+        MsgJobIdReq req;
+        if (recv_all(c->fd, &req, sizeof(req)) < 0) { sched_drop_conn(idx); return; }
+        if (sched_cron_cancel(req.id) == 0) {
+            log_line("Cron %d CANCELLED by %s", req.id, c->username);
+            sched_send_text(c->fd, MSG_CMD_RESPONSE, "[Scheduler] Cancelled cron template %d.", req.id);
+        } else {
+            sched_send_text(c->fd, MSG_CMD_RESPONSE, 
+                            "[Scheduler] Error: Unknown or already cancelled cron ID %d.", req.id);
+        }
+        return;
+    }
+
 }
 static void handle_logs_req(PeerConn *c, const MsgJobIdReq *req)
 {

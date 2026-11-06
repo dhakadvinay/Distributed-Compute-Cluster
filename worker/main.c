@@ -7,7 +7,7 @@
 #include <signal.h>
 #include <poll.h>
 #include <arpa/inet.h>
-
+#include "drain.h"
 #include "cli.h"
 #include "output_capture.h"
 #include "runner.h"
@@ -65,6 +65,8 @@ int main(int argc, char **argv) {
     if (parseWorkerArgs(argc, argv, &cfg) != 0) return EXIT_FAILURE;
 
     signal(SIGPIPE, SIG_IGN);
+    worker_drain_init();
+    
     if (geteuid() != 0) {
         fprintf(stderr, "[WORKER] Warning: Not running as root (sudo); jobs will run without privilege-dropping.\n");
     }
@@ -99,17 +101,34 @@ int main(int argc, char **argv) {
                  worker_id, cfg.cores, cfg.ram_mb, cfg.gpu);
         log_line("Heartbeat active. Waiting for jobs...");
 
-        double last_log_poll = worker_monotonic_sec();
+double last_log_poll = worker_monotonic_sec();
         double last_hb = last_log_poll;
         bool connected = true;
+        bool is_draining = false;
 
         while (connected) {
-            struct pollfd pfd = { .fd = sockfd, .events = POLLIN, .revents = 0 };
-            int rc = poll(&pfd, 1, 100);
+            /* Now we poll both STDIN and the Scheduler TCP socket */
+            struct pollfd pfds[2] = {
+                { .fd = STDIN_FILENO, .events = POLLIN, .revents = 0 },
+                { .fd = sockfd,       .events = POLLIN, .revents = 0 }
+            };
+
+            int rc = poll(pfds, 2, 100);
             if (rc < 0 && errno != EINTR) break;
 
-            if (rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (pfds[0].revents & (POLLIN | POLLHUP)) {
+                worker_drain_check_stdin();
+            }
+
+            if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
                 if (handle_scheduler_msg(sockfd) < 0) break;
+            }
+
+            /* 1. Check if user typed 'drain' or hit Ctrl+C */
+            if (!is_draining && worker_drain_requested()) {
+                log_line("Draining initiated locally.");
+                send_packet(sockfd, MSG_WORKER_DRAINING, NULL, 0);
+                is_draining = true;
             }
 
             double now = worker_monotonic_sec();
@@ -120,15 +139,23 @@ int main(int argc, char **argv) {
                 last_log_poll = now;
             }
 
+            /* 2. If draining and all jobs are finished, exit cleanly! */
+            if (is_draining && worker_runner_active_count(g_jobs, MAX_ACTIVE_WORKER_JOBS) == 0) {
+                log_line("Drain complete (0 active jobs). Exiting gracefully.");
+                connected = false;
+                close(sockfd);
+                return EXIT_SUCCESS; /* Clean exit, breaks out of auto-reconnect loop */
+            }
+
             if ((now - last_hb) >= 2.0) {
                 if (send_packet(sockfd, MSG_WORKER_HEARTBEAT, NULL, 0) < 0) break;
                 last_hb = now;
             }
         }
 
+        /* If we get here, it wasn't a clean drain, so we reconnect */
         log_line("Lost connection to scheduler. Killing active jobs and re-discovering...");
         worker_runner_kill_all(g_jobs, MAX_ACTIVE_WORKER_JOBS);
-        close(sockfd);
+        if (sockfd >= 0) close(sockfd);
         sleep(1);
     }
-}

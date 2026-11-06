@@ -4,7 +4,7 @@ LDFLAGS = -pthread
 
 COMMON_OBJS = common/logger.o common/discovery.o common/net.o
 SCHED_OBJS  = scheduler/main.o scheduler/cli.o scheduler/state.o \
-              scheduler/log_buffer.o scheduler/handlers.o $(COMMON_OBJS)
+              scheduler/log_buffer.o scheduler/cron.o scheduler/handlers.o $(COMMON_OBJS)
 CLIENT_OBJS = client/main.o client/cli.o client/commands.o \
               client/repl.o $(COMMON_OBJS)
 WORKER_OBJS = worker/main.o worker/cli.o worker/output_capture.o \
@@ -16,6 +16,8 @@ all: scheduler client worker
 
 scheduler: $(SCHED_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(SCHED_OBJS) $(LDFLAGS)
+
+
 
 client: $(CLIENT_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(CLIENT_OBJS) $(LDFLAGS)
