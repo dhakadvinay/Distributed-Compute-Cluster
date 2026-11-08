@@ -73,13 +73,13 @@ int main(int argc, char **argv)
                 continue;
             break;
         }
-        
-        sched_run_pass();
-        sched_cron_tick();
+
+
+
 
         if (rc == 0)
         {
-            /* 1-second periodic tick required by Section 4A ("at least once per second") */
+            sched_cron_tick();           /* 1-second periodic tick required by Section 4A ("at least once per second") */
             sched_run_pass();
             continue;
         }

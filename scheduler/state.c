@@ -215,6 +215,124 @@ void sched_close_log_followers(JobEntry *job) {
     log_ring_notify_end(&job->logs, footer);
 }
 
+void sched_handle_cache_report(int idx, const char *hash) {
+    PeerConn *wk = &g_conns[idx];
+    for (int i = 0; i < wk->cache_count; i++) {
+        if (strcmp(wk->cached_hashes[i], hash) == 0) return;
+    }
+    if (wk->cache_count < 32) {
+        snprintf(wk->cached_hashes[wk->cache_count++], MAX_HASH_LEN, "%s", hash);
+    }
+}
+
+static bool worker_has_hash(PeerConn *wk, const char *hash) {
+    for (int i = 0; i < wk->cache_count; i++) {
+        if (strcmp(wk->cached_hashes[i], hash) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_better_worker(PeerConn *cand, bool cand_cached, PeerConn *best, bool best_cached) {
+    if (!best) return true;
+    
+    bool cand_idle = (cand->running_jobs == 0);
+    bool best_idle = (best->running_jobs == 0);
+    
+    /* 1. Idle workers first */
+    if (cand_idle != best_idle) return cand_idle;
+    /* 2. Binary already cached */
+    if (cand_cached != best_cached) return cand_cached;
+    /* 3. Lowest CPU% (Section 4D placeholder) */
+    /* 4. Fewest running jobs */
+    if (cand->running_jobs != best->running_jobs) {
+        return cand->running_jobs < best->running_jobs;
+    }
+    return false; /* Not better */
+}
+
+void sched_run_pass(void) {
+    for (int j = 0; j < MAX_JOBS; j++) {
+        if (!g_jobs[j].in_use || g_jobs[j].state != JOB_QUEUED) continue;
+        JobEntry *job = &g_jobs[j];
+
+        uint32_t file_size = 0;
+        char file_hash[MAX_HASH_LEN] = {0};
+        bool is_file = (get_file_info(job->spec.binary, &file_size, file_hash, sizeof(file_hash)) == 0);
+
+        PeerConn *best_wk = NULL;
+        bool best_cached = false;
+
+        for (int w = 0; w < MAX_CONNS; w++) {
+            PeerConn *wk = &g_conns[w];
+            if (!wk->active || wk->kind != CONN_WORKER || wk->wstate != WORKER_ALIVE) continue;
+
+            if (wk->free_cores >= job->spec.cores &&
+                wk->free_ram >= job->spec.ram_mb &&
+                wk->free_gpu >= job->spec.gpu) {
+                
+                bool cand_cached = is_file && worker_has_hash(wk, file_hash);
+                if (is_better_worker(wk, cand_cached, best_wk, best_cached)) {
+                    best_wk = wk;
+                    best_cached = cand_cached;
+                }
+            }
+        }
+
+        if (best_wk) {
+            MsgSchedRunJob run = {0};
+            run.job_id = htonl((uint32_t)job->job_id);
+            run.cores = htonl((uint32_t)job->spec.cores);
+            run.ram_mb = htonl((uint32_t)job->spec.ram_mb);
+            run.time_sec = htonl((uint32_t)job->spec.time_sec);
+            run.gpu = htonl((uint32_t)job->spec.gpu);
+            snprintf(run.binary, sizeof(run.binary), "%s", job->spec.binary);
+
+            if (is_file) {
+                run.is_file = 1;
+                run.file_size = htonl(file_size);
+                snprintf(run.file_hash, sizeof(run.file_hash), "%s", file_hash);
+                run.requires_transfer = best_cached ? 0 : 1;
+            }
+
+            if (send_packet(best_wk->fd, MSG_SCHED_RUN_JOB, &run, sizeof(run)) == 0) {
+                if (run.requires_transfer) {
+                    /* Stream file raw bytes immediately after Run packet */
+                    FILE *f = fopen(job->spec.binary, "rb");
+                    if (f) {
+                        char chunk[4096];
+                        size_t n;
+                        while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+                            send_all(best_wk->fd, chunk, n);
+                        }
+                        fclose(f);
+                        log_line("Job %d: sent %s (%u bytes, sha256 %s...) -> Worker %d", 
+                                 job->job_id, job->spec.binary, file_size, file_hash, best_wk->worker_id);
+                        
+                        /* Remember worker now has this cached */
+                        sched_handle_cache_report(best_wk - g_conns, file_hash);
+                    }
+                } else if (is_file) {
+                    log_line("Job %d: %s already cached (sha256 %s...) on Worker %d, not sending", 
+                             job->job_id, job->spec.binary, file_hash, best_wk->worker_id);
+                }
+
+                best_wk->free_cores -= job->spec.cores;
+                best_wk->free_ram -= job->spec.ram_mb;
+                best_wk->free_gpu -= job->spec.gpu;
+                best_wk->running_jobs++;
+
+                job->state = JOB_RUNNING;
+                job->assigned_worker_id = best_wk->worker_id;
+
+                sched_push_user_event(job->owner, "[Event] Job %d RUNNING on Worker %d.",
+                                      job->job_id, best_wk->worker_id);
+            }
+        } else if (g_algo == ALGO_FIFO) {
+            break; /* FIFO head-of-line blocking */
+        }
+    }
+}
+
 void sched_drop_conn(int idx) {
     if (!g_conns[idx].active) return;
 

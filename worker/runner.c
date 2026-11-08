@@ -1,6 +1,7 @@
 #include "runner.h"
 #include "../common/net.h"
 #include "../common/logger.h"
+#include "cache.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,18 +81,42 @@ void worker_runner_launch(int sockfd, ActiveWorkerJob *jobs, int max_jobs, const
     }
 
     char exec_target[512];
-    if (strchr(req->binary, '/') != NULL && req->binary[0] != '/') {
-        if (realpath(req->binary, exec_target) == NULL) {
-            snprintf(exec_target, sizeof(exec_target), "%s", req->binary);
+    
+    /* --- PART 9: Cache Copy Logic --- */
+    if (req->is_file) {
+        if (worker_cache_copy_to_job(req->binary, req->file_hash, job->job_dir) < 0) {
+            MsgWorkerCacheMiss miss = {0};
+            miss.job_id = htonl((uint32_t)job->job_id);
+            snprintf(miss.hash, sizeof(miss.hash), "%s", req->file_hash);
+            send_packet(sockfd, MSG_WORKER_CACHE_MISS, &miss, sizeof(miss));
+            worker_remove_job_dir(job->job_dir);
+            return;
         }
+        /* Copy the binary from the worker's cache into /tmp/osn_job_<id>/ */
+        if (worker_cache_copy_to_job(req->binary, req->file_hash, job->job_dir) < 0) {
+            MsgWorkerJobDone fail = {0};
+            fail.job_id = htonl((uint32_t)job->job_id);
+            fail.exit_code = htonl((uint32_t)-1);
+            snprintf(fail.reason, sizeof(fail.reason), "Cached binary missing");
+            send_packet(sockfd, MSG_WORKER_JOB_DONE, &fail, sizeof(fail));
+            worker_remove_job_dir(job->job_dir);
+            return;
+        }
+        /* Point execvp to the newly copied binary inside the workspace */
+        const char *base = strrchr(req->binary, '/');
+        base = base ? base + 1 : req->binary;
+        snprintf(exec_target, sizeof(exec_target), "%s/%s", job->job_dir, base);
     } else {
+        /* Bare PATH command (like 'ls'), run it directly */
         snprintf(exec_target, sizeof(exec_target), "%s", req->binary);
     }
+    /* -------------------------------- */
 
     struct passwd *nobody_pw = (geteuid() == 0) ? getpwnam("nobody") : NULL;
     if (nobody_pw != NULL) {
         int r1 = chown(job->job_dir, nobody_pw->pw_uid, nobody_pw->pw_gid);
         int r2 = chown(job->log_path, nobody_pw->pw_uid, nobody_pw->pw_gid);
+        if (req->is_file) chown(exec_target, nobody_pw->pw_uid, nobody_pw->pw_gid);
         (void)r1; (void)r2;
     }
 

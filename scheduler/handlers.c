@@ -430,6 +430,56 @@ void sched_handle_packet(int idx, uint16_t type, uint32_t len)
         }
         return;
     }
+    if (type == MSG_WORKER_CACHE_STATE && len == sizeof(MsgWorkerCacheState)) {
+        MsgWorkerCacheState msg;
+        if (recv_all(c->fd, &msg, sizeof(msg)) < 0) { sched_drop_conn(idx); return; }
+        /* Reuse your sched_handle_cache_report logic from Part 9 */
+        bool found = false;
+        for (int i = 0; i < c->cache_count; i++) {
+            if (strcmp(c->cached_hashes[i], msg.hash) == 0) found = true;
+        }
+        if (!found && c->cache_count < 32) {
+            snprintf(c->cached_hashes[c->cache_count++], MAX_HASH_LEN, "%s", msg.hash);
+        }
+        return;
+    }
+
+    if (type == MSG_WORKER_CACHE_EVICT && len == sizeof(MsgWorkerCacheState)) {
+        MsgWorkerCacheState msg;
+        if (recv_all(c->fd, &msg, sizeof(msg)) < 0) { sched_drop_conn(idx); return; }
+        for (int i = 0; i < c->cache_count; i++) {
+            if (strcmp(c->cached_hashes[i], msg.hash) == 0) {
+                c->cached_hashes[i][0] = '\0'; /* Mark empty */
+            }
+        }
+        return;
+    }
+
+    if (type == MSG_WORKER_CACHE_MISS && len == sizeof(MsgWorkerCacheMiss)) {
+        MsgWorkerCacheMiss msg;
+        if (recv_all(c->fd, &msg, sizeof(msg)) < 0) { sched_drop_conn(idx); return; }
+        
+        int32_t jid = (int32_t)ntohl((uint32_t)msg.job_id);
+        JobEntry *job = sched_find_job(jid);
+        
+        /* Drop the hash for this worker */
+        for (int i = 0; i < c->cache_count; i++) {
+            if (strcmp(c->cached_hashes[i], msg.hash) == 0) c->cached_hashes[i][0] = '\0';
+        }
+
+        /* Put job back to QUEUED safely */
+        if (job && job->state == JOB_RUNNING) {
+            c->free_cores += job->spec.cores;
+            c->free_ram   += job->spec.ram_mb;
+            c->free_gpu   += job->spec.gpu;
+            if (c->running_jobs > 0) c->running_jobs--;
+            job->state = JOB_QUEUED;
+            job->assigned_worker_id = 0;
+            log_line("Job %d missing cache on Worker %d. Rescheduling.", jid, c->worker_id);
+        }
+        sched_run_pass();
+        return;
+    }
 
 }
 static void handle_logs_req(PeerConn *c, const MsgJobIdReq *req)
