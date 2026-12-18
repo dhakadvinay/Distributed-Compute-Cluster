@@ -2,6 +2,13 @@
 #define STATES_H
 
 typedef enum {
+    ALGO_FIFO = 0,
+    ALGO_PRIORITY
+} SchedAlgo;
+
+typedef SchedAlgo SchedulingAlgorithm;
+
+typedef enum {
     WORKER_ALIVE = 0,
     WORKER_SUSPECTED,
     WORKER_DEAD,

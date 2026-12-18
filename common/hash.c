@@ -4,6 +4,10 @@
 #include <sys/stat.h>
 
 int get_file_info(const char *filepath, uint32_t *out_size, char *out_hash, size_t hash_sz) {
+    if (!filepath || !out_size || !out_hash || hash_sz < MAX_HASH_LEN) {
+        return -1;
+    }
+
     struct stat st;
     if (stat(filepath, &st) != 0 || !S_ISREG(st.st_mode)) {
         return -1;
@@ -19,12 +23,13 @@ int get_file_info(const char *filepath, uint32_t *out_size, char *out_hash, size
     FILE *f = popen(cmd, "r");
     if (!f) return -1;
 
+    out_hash[0] = '\0';
     if (fscanf(f, "%64s", out_hash) != 1) {
         pclose(f);
         return -1;
     }
     pclose(f);
-    
-    if (strlen(out_hash) < 40) return -1; /* Sanity check for valid SHA */
+
+    if (strlen(out_hash) < 40) return -1;
     return 0;
 }
